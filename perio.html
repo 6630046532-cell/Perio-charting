@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบบันทึก Perio Chart ด้วยเสียง - Full 3 Points</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; text-align: center; padding: 20px; background-color: #f8f9fa; }
+        
+        .control-panel { 
+            margin-bottom: 20px; background: white; padding: 20px; border-radius: 12px; 
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08); display: inline-block; max-width: 800px; width: 100%;
+        }
+        
+        .teeth-container { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; max-width: 1100px; margin: 0 auto; }
+        
+        .tooth-card {
+            background: white; border: 2px solid #dee2e6; border-radius: 10px;
+            width: 115px; padding: 10px 5px; box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+            transition: all 0.2s ease;
+        }
+        
+        /* ไฮไลท์ซี่ฟันที่กำลังเลือก */
+        .tooth-card.active-tooth { border-color: #0d6efd; box-shadow: 0 0 10px rgba(13, 110, 253, 0.3); background-color: #f0f7ff; }
+
+        .tooth-number { font-weight: bold; font-size: 16px; color: #333; margin-bottom: 8px; border-bottom: 1px solid #eee; padding-bottom: 4px; }
+        
+        /* สไตล์แถบข้อมูลแต่ละประเภท */
+        .param-row { display: flex; justify-content: space-between; align-items: center; font-size: 11px; margin-bottom: 4px; padding: 3px 6px; border-radius: 4px; }
+        .param-label { font-weight: bold; color: #6c757d; }
+        .param-value { font-weight: bold; font-size: 13px; color: #212529; }
+        
+        /* ไฮไลท์แถวที่กำลังรอรับเสียง */
+        .param-row.active-param { background-color: #ffe8a1; border: 1px solid #ffc107; }
+        
+        /* เตือนร่องลึก PD >= 4 */
+        .pd-deep { color: #dc3545; font-weight: bold; background-color: #ffe6e6; padding: 0 4px; border-radius: 3px; }
+        
+        /* สีของ BOP 3 ตำแหน่ง */
+        .bop-green { color: #198754; font-weight: bold; } 
+        .bop-red { color: #dc3545; font-weight: bold; background-color: #ffe6e6; padding: 0 4px; border-radius: 3px; }
+
+        .btn-group { display: flex; justify-content: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+        .btn { padding: 10px 20px; font-size: 14px; font-weight: bold; border: none; border-radius: 20px; cursor: pointer; transition: 0.2s; }
+        .btn-start { background-color: #198754; color: white; }
+        .btn-stop { background-color: #dc3545; color: white; }
+        .btn-secondary { background-color: #6c757d; color: white; }
+        .btn-outline { background-color: transparent; border: 1px solid #6c757d; color: #495057; }
+        .btn:hover { opacity: 0.9; }
+
+        .status-text { font-weight: bold; margin-top: 10px; font-size: 15px; color: #0d6efd; }
+        .transcript-box { font-size: 12px; color: #6c757d; margin-top: 6px; font-style: italic; min-height: 18px; }
+    </style>
+</head>
+<body>
+
+    <h2>🦷 ระบบบันทึก Perio Chart (3 ตำแหน่ง: RE / PD / BOP)</h2>
+    
+    <div class="control-panel">
+        <div class="btn-group">
+            <button id="toggleBtn" class="btn btn-start" onclick="toggleListening()">▶️ เริ่มเปิดไมโครโฟน</button>
+            <button class="btn btn-secondary" onclick="undoLast()">↩️ ย้อนกลับ</button>
+            <button class="btn btn-outline" onclick="resetChart()">🔄 ล้างข้อมูล</button>
+            <button class="btn btn-outline" onclick="exportCSV()">📥 ส่งออก CSV</button>
+        </div>
+
+        <div id="status" class="status-text">สถานะ: พร้อมใช้งาน</div>
+        <div id="transcript" class="transcript-box">ข้อความล่าสุดที่ไมค์จับได้: -</div>
+
+        <div style="font-size: 13px; color: #495057; margin-top: 10px; background: #f1f3f5; padding: 8px; border-radius: 6px;">
+            💡 <b>วิธีพูด:</b> พูดเลข 3 ตำแหน่ง เช่น <code>"2 3 2"</code> หรือ <code>"ไม่มี มี ไม่มี"</code> <br>
+            🗣️ <b>คำสั่งเสียงเพิ่มเติม:</b> พูดว่า <code>"ย้อนกลับ"</code> เพื่อแก้ไขค่าล่าสุด
+        </div>
+    </div>
+
+    <div class="teeth-container" id="teethGrid"></div>
+
+    <script>
+        const teethList = [18, 17, 16, 15, 14, 13, 12, 11];
+        let currentToothIndex = 0;
+        let currentParam = 'RE'; // 'RE', 'PD', 'BOP'
+        let isListening = false;
+        let recognition = null;
+        let historyStack = []; // เก็บประวัติสำหรับ Undo
+
+        // โครงสร้างเก็บข้อมูล
+        let chartData = teethList.map(() => ({
+            re: '- - -',
+            pd: '- - -',
+            bop: [null, null, null],
+            isPdDeep: false
+        }));
+
+        function renderBopHTML(bopArray) {
+            if (!bopArray || bopArray[0] === null) {
+                return '<span style="color:#aaa">- - -</span>';
+            }
+            return bopArray.map(hasBleeding => {
+                return hasBleeding ? `<span class="bop-red">1</span>` : `<span class="bop-green">0</span>`;
+            }).join(' - ');
+        }
+
+        function renderTeeth() {
+            const grid = document.getElementById('teethGrid');
+            grid.innerHTML = '';
+            
+            teethList.forEach((toothNum, index) => {
+                const isToothActive = index === currentToothIndex && isListening;
+                const activeClass = isToothActive ? 'active-tooth' : '';
+                const data = chartData[index];
+
+                grid.innerHTML += `
+                    <div class="tooth-card ${activeClass}">
+                        <div class="tooth-number">ซี่ ${toothNum}</div>
+                        
+                        <div class="param-row ${isToothActive && currentParam === 'RE' ? 'active-param' : ''}">
+                            <span class="param-label">RE:</span>
+                            <span class="param-value">${data.re}</span>
+                        </div>
+
+                        <div class="param-row ${isToothActive && currentParam === 'PD' ? 'active-param' : ''}">
+                            <span class="param-label">PD:</span>
+                            <span class="param-value ${data.isPdDeep ? 'pd-deep' : ''}">${data.pd}</span>
+                        </div>
+
+                        <div class="param-row ${isToothActive && currentParam === 'BOP' ? 'active-param' : ''}">
+                            <span class="param-label">BOP:</span>
+                            <span class="param-value">${renderBopHTML(data.bop)}</span>
+                        </div>
+                    </div>
+                `;
+            });
+        }
+
+        function parseInput(text) {
+            // คำสั่งย้อนกลับทางเสียง
+            if (text.includes("ย้อน") || text.includes("กลับ")) {
+                return 'UNDO';
+            }
+
+            // แปลงคำพูดภาษาไทยให้เป็นตัวเลข
+            let cleanText = text
+                .replace(/ไม่มี/g, '0').replace(/ไม่/g, '0')
+                .replace(/ศูนย์/g, '0').replace(/หนึ่ง/g, '1').replace(/สอง/g, '2')
+                .replace(/สาม/g, '3').replace(/สี่/g, '4').replace(/ห้า/g, '5')
+                .replace(/หก/g, '6').replace(/เจ็ด/g, '7').replace(/แปด/g, '8')
+                .replace(/เก้า/g, '9')
+                .replace(/มี/g, '1').replace(/ออก/g, '1');
+
+            const digits = cleanText.match(/\d/g);
+
+            if (digits && digits.length >= 3) {
+                if (currentParam === 'BOP') {
+                    return [
+                        parseInt(digits[0]) > 0,
+                        parseInt(digits[1]) > 0,
+                        parseInt(digits[2]) > 0
+                    ];
+                } else {
+                    return `${digits[0]} - ${digits[1]} - ${digits[2]}`;
+                }
+            }
+            return null;
+        }
+
+        function processVoiceData(text) {
+            document.getElementById('transcript').innerText = `ข้อความล่าสุดที่ไมค์จับได้: "${text}"`;
+            
+            const parsed = parseInput(text);
+            if (!parsed) return;
+
+            if (parsed === 'UNDO') {
+                undoLast();
+                return;
+            }
+
+            // บันทึก History ก่อนเปลี่ยนค่า
+            historyStack.push({
+                toothIndex: currentToothIndex,
+                param: currentParam,
+                dataState: JSON.parse(JSON.stringify(chartData[currentToothIndex]))
+            });
+
+            const currentData = chartData[currentToothIndex];
+
+            if (currentParam === 'RE') {
+                currentData.re = parsed;
+                currentParam = 'PD';
+            } else if (currentParam === 'PD') {
+                currentData.pd = parsed;
+                const nums = parsed.split(' - ').map(Number);
+                currentData.isPdDeep = nums.some(n => n >= 4);
+                currentParam = 'BOP';
+            } else if (currentParam === 'BOP') {
+                currentData.bop = parsed;
+                
+                if (currentToothIndex < teethList.length - 1) {
+                    currentToothIndex++;
+                    currentParam = 'RE';
+                } else {
+                    isListening = false;
+                    if (recognition) recognition.stop();
+                    updateUI();
+                    renderTeeth();
+                    alert('🎉 บันทึกข้อมูลครบทุกซี่เรียบร้อยแล้ว!');
+                    return;
+                }
+            }
+            renderTeeth();
+            updateStatusText();
+        }
+
+        function undoLast() {
+            if (historyStack.length === 0) return;
+            
+            const lastState = historyStack.pop();
+            currentToothIndex = lastState.toothIndex;
+            currentParam = lastState.param;
+            chartData[currentToothIndex] = lastState.dataState;
+
+            renderTeeth();
+            updateStatusText();
+        }
+
+        function resetChart() {
+            if (confirm('คุณต้องการล้างข้อมูลทั้งหมดใช่หรือไม่?')) {
+                chartData = teethList.map(() => ({
+                    re: '- - -',
+                    pd: '- - -',
+                    bop: [null, null, null],
+                    isPdDeep: false
+                }));
+                currentToothIndex = 0;
+                currentParam = 'RE';
+                historyStack = [];
+                renderTeeth();
+                updateStatusText();
+            }
+        }
+
+        function exportCSV() {
+            let csvContent = "data:text/csv;charset=utf-8,Tooth,RE,PD,BOP\n";
+            teethList.forEach((toothNum, index) => {
+                const data = chartData[index];
+                const bopStr = data.bop[0] !== null ? data.bop.map(b => b ? 1 : 0).join(' ') : '-';
+                csvContent += `${toothNum},"${data.re}","${data.pd}","${bopStr}"\n`;
+            });
+            
+            const encodedUri = encodeURI(csvContent);
+            const link = document.createElement("a");
+            link.setAttribute("href", encodedUri);
+            link.setAttribute("download", "perio_chart.csv");
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        function initSpeech() {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRecognition) {
+                alert('⚠️ เบราว์เซอร์ของคุณไม่รองรับ Voice Recognition แนะนำให้ใช้งานบน Google Chrome');
+                return null;
+            }
+
+            const rec = new SpeechRecognition();
+            rec.lang = 'th-TH';
+            rec.continuous = true;
+            rec.interimResults = false;
+
+            rec.onresult = function(event) {
+                const lastIndex = event.results.length - 1;
+                const rawText = event.results[lastIndex][0].transcript.trim();
+                processVoiceData(rawText);
+            };
+
+            rec.onend = function() {
+                if (isListening) rec.start();
+            };
+
+            rec.onerror = function(event) {
+                console.error('Speech recognition error:', event.error);
+            };
+
+            return rec;
+        }
+
+        function toggleListening() {
+            if (!recognition) {
+                recognition = initSpeech();
+                if (!recognition) return;
+            }
+
+            isListening = !isListening;
+            
+            if (isListening) {
+                try {
+                    recognition.start();
+                } catch (e) {
+                    console.log("Already started");
+                }
+            } else {
+                recognition.stop();
+            }
+            updateUI();
+            renderTeeth();
+        }
+
+        function updateUI() {
+            const btn = document.getElementById('toggleBtn');
+            btn.innerText = isListening ? '⏹️ หยุดฟังเสียง' : '▶️ เริ่มเปิดไมโครโฟน';
+            btn.className = `btn ${isListening ? 'btn-stop' : 'btn-start'}`;
+            updateStatusText();
+        }
+
+        function updateStatusText() {
+            const status = document.getElementById('status');
+            if (isListening) {
+                status.innerText = `🟢 ซี่ ${teethList[currentToothIndex]} ➔ กำลังฟังค่า "${currentParam}" (3 ตำแหน่ง)...`;
+            } else {
+                status.innerText = '⏸️ หยุดการทำงานชั่วคราว';
+            }
+        }
+
+        renderTeeth();
+    </script>
+</body>
+</html>
